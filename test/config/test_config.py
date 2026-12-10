@@ -246,6 +246,88 @@ def test_bems_control_rejects_non_positive_live_age():
         )
 
 
+def test_bems_control_min_soc_recovery_defaults():
+    config = _load_bems_config({})
+
+    assert config.control.min_soc_recovery_enabled is False
+    assert config.control.min_soc_recovery_threshold_percent == 2.0
+    assert config.control.min_soc_recovery_power_w == 600.0
+    assert config.control.min_soc_recovery_solar_quiet_s == 3600.0
+
+
+def test_bems_control_accepts_min_soc_recovery_settings():
+    config = _load_bems_config(
+        {
+            "databases": [{"type": "influxdb"}],
+            "bems": {
+                "control": {
+                    "min_soc_recovery_enabled": True,
+                    "min_soc_recovery_threshold_percent": 1.5,
+                    "min_soc_recovery_power_w": 450.0,
+                    "min_soc_recovery_solar_quiet_s": 1800.0,
+                }
+            },
+        }
+    )
+
+    assert config.control.min_soc_recovery_enabled is True
+    assert config.control.min_soc_recovery_threshold_percent == 1.5
+    assert config.control.min_soc_recovery_power_w == 450.0
+    assert config.control.min_soc_recovery_solar_quiet_s == 1800.0
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "match"),
+    [
+        ("min_soc_recovery_threshold_percent", -1, "min_soc_recovery_threshold_percent"),
+        ("min_soc_recovery_power_w", 0, "min_soc_recovery_power_w"),
+        ("min_soc_recovery_solar_quiet_s", -1, "min_soc_recovery_solar_quiet_s"),
+    ],
+)
+def test_bems_control_rejects_invalid_min_soc_recovery_values(field, value, match):
+    with pytest.raises(ValueError, match=match):
+        _load_bems_config(
+            {
+                "databases": [{"type": "influxdb"}],
+                "bems": {"control": {field: value}},
+            }
+        )
+
+
+def test_bems_control_rejects_non_boolean_min_soc_recovery_flag():
+    with pytest.raises(TypeError, match="min_soc_recovery_enabled"):
+        _load_bems_config(
+            {
+                "databases": [{"type": "influxdb"}],
+                "bems": {"control": {"min_soc_recovery_enabled": "yes"}},
+            }
+        )
+
+
+def test_bems_control_rejects_min_soc_recovery_threshold_above_min_soc():
+    with pytest.raises(ValueError, match="trigger SOC negative"):
+        _load_bems_config(
+            {
+                "databases": [{"type": "influxdb"}],
+                "bems": {
+                    "profiles": {
+                        "small": {
+                            "capacity_wh": 1000,
+                            "min_soc_percent": 5,
+                            "max_soc_percent": 100,
+                            "max_charge_power_w": 500,
+                            "max_discharge_power_w": 500,
+                            "charge_efficiency": 1,
+                            "discharge_efficiency": 1,
+                        }
+                    },
+                    "devices": [{"id": "d1", "profile": "small"}],
+                    "control": {"min_soc_recovery_enabled": True, "min_soc_recovery_threshold_percent": 6},
+                },
+            }
+        )
+
+
 def test_component_config_accepts_fractional_interval():
     configs = load_component_configs(
         {
