@@ -168,6 +168,13 @@ class BemsControlConfig:
     # disables the gate and keeps the legacy per-cycle reserve cap.
     min_heat_pump_sustain_s: float = 0.0
     heat_pump_reference_power_w: float = 2000.0
+    # Recovery charge when SOC falls below (profile.min_soc_percent - threshold).
+    # Disabled by default to keep existing behavior unchanged.
+    min_soc_recovery_enabled: bool = False
+    min_soc_recovery_threshold_percent: float = 2.0
+    min_soc_recovery_power_w: float = 600.0
+    # Start recovery only after this long without any PV power.
+    min_soc_recovery_solar_quiet_s: float = 3600.0
 
 
 @dataclass(frozen=True)
@@ -547,6 +554,10 @@ def _load_bems_config(config_data: dict[str, Any]) -> BemsConfig:  # noqa: C901,
     if command_log_csv is not None and (not isinstance(command_log_csv, str) or not command_log_csv.strip()):
         raise ValueError("BEMS control.command_log_csv must be a non-empty path or null")
 
+    min_soc_recovery_enabled = raw_control.get("min_soc_recovery_enabled", False)
+    if not isinstance(min_soc_recovery_enabled, bool):
+        raise TypeError("BEMS control.min_soc_recovery_enabled must be a boolean")
+
     control = BemsControlConfig(
         deadband_w=float(raw_control.get("deadband_w", 20.0)),
         max_output_power_w=float(raw_control.get("max_output_power_w", 800.0)),
@@ -561,6 +572,10 @@ def _load_bems_config(config_data: dict[str, Any]) -> BemsConfig:  # noqa: C901,
         command_log_csv=command_log_csv,
         min_heat_pump_sustain_s=float(raw_control.get("min_heat_pump_sustain_s", 0.0)),
         heat_pump_reference_power_w=float(raw_control.get("heat_pump_reference_power_w", 2000.0)),
+        min_soc_recovery_enabled=min_soc_recovery_enabled,
+        min_soc_recovery_threshold_percent=float(raw_control.get("min_soc_recovery_threshold_percent", 2.0)),
+        min_soc_recovery_power_w=float(raw_control.get("min_soc_recovery_power_w", 600.0)),
+        min_soc_recovery_solar_quiet_s=float(raw_control.get("min_soc_recovery_solar_quiet_s", 3600.0)),
     )
     if control.deadband_w < 0 or control.max_output_power_w < 0:
         raise ValueError("BEMS deadband and output power limit cannot be negative")
@@ -574,6 +589,17 @@ def _load_bems_config(config_data: dict[str, Any]) -> BemsConfig:  # noqa: C901,
         raise ValueError("BEMS hems_mqtt_publish_interval_s must be positive")
     if control.min_heat_pump_sustain_s < 0 or control.heat_pump_reference_power_w < 0:
         raise ValueError("BEMS heat-pump sustain time and reference power cannot be negative")
+    if control.min_soc_recovery_threshold_percent < 0:
+        raise ValueError("BEMS min_soc_recovery_threshold_percent cannot be negative")
+    if control.min_soc_recovery_power_w <= 0:
+        raise ValueError("BEMS min_soc_recovery_power_w must be positive")
+    if control.min_soc_recovery_solar_quiet_s < 0:
+        raise ValueError("BEMS min_soc_recovery_solar_quiet_s cannot be negative")
+    if min_soc_recovery_enabled:
+        for profile_id, profile in profiles.items():
+            trigger_soc = profile.min_soc_percent - control.min_soc_recovery_threshold_percent
+            if trigger_soc < 0:
+                raise ValueError(f"BEMS min_soc_recovery_threshold_percent makes trigger SOC negative for profile '{profile_id}'")
 
     night = BemsNightConfig(
         baseline_household_w=float(raw_night.get("baseline_household_w", 250.0)),
