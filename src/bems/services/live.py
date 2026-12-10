@@ -107,6 +107,9 @@ class LiveControlService:
         self._heat_pump_discharge_active: dict[str, bool] = {}
         self._verified_identities: dict[str, BatteryIdentity] = {}
         self._device_unavailable: dict[str, bool] = {}
+        self._min_soc_recovery_active: dict[str, bool] = {}
+        self._min_soc_recovery_reached_min_at: dict[str, datetime] = {}
+        self._last_solar_seen_at: datetime | None = None
         self._heat_pump_gate = HeatPumpDischargeGate(
             min_sustain_s=config.control.min_heat_pump_sustain_s,
             reference_power_w=config.control.heat_pump_reference_power_w,
@@ -397,6 +400,15 @@ class LiveControlService:
                         reserve_wh=household_reserve_wh,
                     ),
                 )
+                requested_power_w = self._apply_min_soc_recovery(
+                    device_id=device_id,
+                    device=device,
+                    sample=sample,
+                    state=before,
+                    profile=profile,
+                    normal_setpoint_w=requested_power_w,
+                    timestamp=timestamp,
+                )
                 should_send = self._should_send(device_id, timestamp, requested_power_w)
                 if should_send:
                     command_attempted = True
@@ -587,6 +599,21 @@ class LiveControlService:
             minimum_household_reserve_wh=reserve_wh,
             control_interval_s=self.control_interval_s,
         )
+
+    def _apply_min_soc_recovery(  # noqa: PLR0913 - explicit inputs keep the safety rule readable.
+        self,
+        *,
+        device_id: str,
+        device: BemsDeviceConfig,
+        sample: BemsPowerSample,
+        state: BatteryState,
+        profile: BatteryProfile,
+        normal_setpoint_w: float,
+        timestamp: datetime,
+    ) -> float:
+        """Placeholder: min-SOC recovery hook. Real logic follows in next step."""
+        del device_id, device, sample, state, profile, timestamp
+        return normal_setpoint_w
 
     def _night_reserve_measurements(
         self,
