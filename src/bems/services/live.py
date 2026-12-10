@@ -20,6 +20,7 @@ from src.bems.core.domain import (
 from src.bems.core.heat_pump_gate import HeatPumpDischargeGate
 from src.bems.core.reserve import night_reserve_wh
 from src.bems.services.command_log import BatteryCommandLog
+from src.bems.services.min_soc_recovery import MinSocRecovery
 from src.bems.services.night_baseline_service import NightBaselineProvider
 from src.config.config import BemsConfig, BemsDeviceConfig
 from src.databases.base_database import BaseDatabase
@@ -107,6 +108,10 @@ class LiveControlService:
         self._heat_pump_discharge_active: dict[str, bool] = {}
         self._verified_identities: dict[str, BatteryIdentity] = {}
         self._device_unavailable: dict[str, bool] = {}
+        self._min_soc_recovery = MinSocRecovery()
+        # Compatibility aliases (tests/debug); state lives in MinSocRecovery.
+        self._min_soc_recovery_active = self._min_soc_recovery.active
+        self._min_soc_recovery_reached_min_at = self._min_soc_recovery.reached_min_at
         self._heat_pump_gate = HeatPumpDischargeGate(
             min_sustain_s=config.control.min_heat_pump_sustain_s,
             reference_power_w=config.control.heat_pump_reference_power_w,
@@ -396,6 +401,16 @@ class LiveControlService:
                         profile=profile,
                         reserve_wh=household_reserve_wh,
                     ),
+                )
+                requested_power_w = self._min_soc_recovery.apply(
+                    device_id=device_id,
+                    device=device,
+                    sample=sample,
+                    state=before,
+                    profile=profile,
+                    normal_setpoint_w=requested_power_w,
+                    timestamp=timestamp,
+                    control=self.config.control,
                 )
                 should_send = self._should_send(device_id, timestamp, requested_power_w)
                 if should_send:
@@ -717,6 +732,8 @@ class LiveControlService:
 
     def _update_night_baseline_config(self, config: BemsConfig) -> None:
         """Refresh baseline settings and discard values cached under old settings."""
+        if not config.control.min_soc_recovery_enabled:
+            self._min_soc_recovery.clear()
         if self.night_baseline is None:
             return
         self.night_baseline.config = config
