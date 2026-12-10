@@ -20,6 +20,7 @@ from src.bems.core.domain import (
 from src.bems.core.heat_pump_gate import HeatPumpDischargeGate
 from src.bems.core.reserve import night_reserve_wh
 from src.bems.services.command_log import BatteryCommandLog
+from src.bems.services.min_soc_recovery import MinSocRecovery
 from src.bems.services.night_baseline_service import NightBaselineProvider
 from src.config.config import BemsConfig, BemsDeviceConfig
 from src.databases.base_database import BaseDatabase
@@ -107,9 +108,10 @@ class LiveControlService:
         self._heat_pump_discharge_active: dict[str, bool] = {}
         self._verified_identities: dict[str, BatteryIdentity] = {}
         self._device_unavailable: dict[str, bool] = {}
-        self._min_soc_recovery_active: dict[str, bool] = {}
-        self._min_soc_recovery_reached_min_at: dict[str, datetime] = {}
-        self._last_solar_seen_at: datetime | None = None
+        self._min_soc_recovery = MinSocRecovery()
+        # Compatibility aliases (tests/debug); state lives in MinSocRecovery.
+        self._min_soc_recovery_active = self._min_soc_recovery.active
+        self._min_soc_recovery_reached_min_at = self._min_soc_recovery.reached_min_at
         self._heat_pump_gate = HeatPumpDischargeGate(
             min_sustain_s=config.control.min_heat_pump_sustain_s,
             reference_power_w=config.control.heat_pump_reference_power_w,
@@ -400,7 +402,7 @@ class LiveControlService:
                         reserve_wh=household_reserve_wh,
                     ),
                 )
-                requested_power_w = self._apply_min_soc_recovery(
+                requested_power_w = self._min_soc_recovery.apply(
                     device_id=device_id,
                     device=device,
                     sample=sample,
@@ -408,6 +410,7 @@ class LiveControlService:
                     profile=profile,
                     normal_setpoint_w=requested_power_w,
                     timestamp=timestamp,
+                    control=self.config.control,
                 )
                 should_send = self._should_send(device_id, timestamp, requested_power_w)
                 if should_send:
@@ -600,134 +603,6 @@ class LiveControlService:
             control_interval_s=self.control_interval_s,
         )
 
-    def _reset_min_soc_recovery(self, device_id: str, *, forget: bool = False) -> None:
-        if forget:
-            self._min_soc_recovery_active.pop(device_id, None)
-        else:
-            self._min_soc_recovery_active[device_id] = False
-        self._min_soc_recovery_reached_min_at.pop(device_id, None)
-
-    def _min_soc_recovery_blocked(
-        self,
-        *,
-        device_id: str,
-        sample: BemsPowerSample,
-        state: BatteryState,
-        normal_setpoint_w: float,
-        timestamp: datetime,
-    ) -> bool:
-        control = self.config.control
-        solar_present = sample.pv_w is not None and sample.pv_w > 0
-        if solar_present:
-            self._last_solar_seen_at = timestamp
-            if self._min_soc_recovery_active.get(device_id):
-                logger.info("BEMS min-SOC recovery interrupted by solar power for %s", device_id)
-            self._reset_min_soc_recovery(device_id)
-            return True
-        if not control.min_soc_recovery_enabled:
-            self._reset_min_soc_recovery(device_id, forget=True)
-            return True
-        if normal_setpoint_w > 0:
-            if self._min_soc_recovery_active.get(device_id):
-                logger.info("BEMS min-SOC recovery interrupted by normal charge request for %s", device_id)
-            self._reset_min_soc_recovery(device_id)
-            return True
-        return not state.available
-
-    def _bounded_min_soc_recovery_power_w(self, device: BemsDeviceConfig, profile: BatteryProfile) -> float:
-        """Clamp recovery power to all configured battery/device/global limits."""
-        return max(
-            0.0,
-            min(
-                self.config.control.min_soc_recovery_power_w,
-                profile.max_charge_power_w,
-                device.max_output_power_w,
-                self.config.control.max_output_power_w,
-            ),
-        )
-
-    def _min_soc_recovery_should_start(self, *, state: BatteryState, trigger_soc: float, timestamp: datetime) -> bool:
-        if state.soc_percent > trigger_soc:
-            return False
-        last_solar = self._last_solar_seen_at
-        if last_solar is None:
-            return True
-        return (timestamp - last_solar).total_seconds() >= self.config.control.min_soc_recovery_solar_quiet_s
-
-    def _apply_min_soc_recovery(  # noqa: PLR0913 - explicit inputs keep the safety rule readable.
-        self,
-        *,
-        device_id: str,
-        device: BemsDeviceConfig,
-        sample: BemsPowerSample,
-        state: BatteryState,
-        profile: BatteryProfile,
-        normal_setpoint_w: float,
-        timestamp: datetime,
-    ) -> float:
-        """Recharge below-min SOC with fixed power, but never during/near solar charging."""
-        if self._min_soc_recovery_blocked(
-            device_id=device_id,
-            sample=sample,
-            state=state,
-            normal_setpoint_w=normal_setpoint_w,
-            timestamp=timestamp,
-        ):
-            return normal_setpoint_w
-
-        min_soc = profile.min_soc_percent
-        trigger_soc = min_soc - self.config.control.min_soc_recovery_threshold_percent
-        active = self._min_soc_recovery_active.get(device_id, False)
-        if not active:
-            if not self._min_soc_recovery_should_start(state=state, trigger_soc=trigger_soc, timestamp=timestamp):
-                return normal_setpoint_w
-            self._min_soc_recovery_active[device_id] = True
-            self._min_soc_recovery_reached_min_at.pop(device_id, None)
-            logger.info(
-                "BEMS min-SOC recovery activated for %s (soc=%.2f%% trigger<=%.2f%% target=%.2f%%)",
-                device_id,
-                state.soc_percent,
-                trigger_soc,
-                min_soc,
-            )
-
-        bounded_power_w = self._bounded_min_soc_recovery_power_w(device, profile)
-        if bounded_power_w <= 0:
-            self._reset_min_soc_recovery(device_id)
-            return normal_setpoint_w
-
-        if state.soc_percent < min_soc:
-            self._min_soc_recovery_reached_min_at.pop(device_id, None)
-            return bounded_power_w
-
-        reached_at = self._min_soc_recovery_reached_min_at.get(device_id)
-        if reached_at is None:
-            self._min_soc_recovery_reached_min_at[device_id] = timestamp
-            logger.info(
-                "BEMS min-SOC recovery reached min SOC for %s (soc=%.2f%%); charging half-percent hold",
-                device_id,
-                state.soc_percent,
-            )
-            reached_at = timestamp
-
-        extra_s = self._min_soc_recovery_extra_seconds(bounded_power_w, profile)
-        elapsed_s = (timestamp - reached_at).total_seconds()
-        if elapsed_s >= extra_s or state.soc_percent >= min_soc + 0.5:
-            self._reset_min_soc_recovery(device_id)
-            logger.info("BEMS min-SOC recovery completed for %s (soc=%.2f%%)", device_id, state.soc_percent)
-            return normal_setpoint_w
-
-        return bounded_power_w
-
-    @staticmethod
-    def _min_soc_recovery_extra_seconds(power_w: float, profile: BatteryProfile) -> float:
-        """Charge half an SOC percent so integer SOC lands around the middle of the band."""
-        effective_power_w = power_w * profile.charge_efficiency
-        if effective_power_w <= 0:
-            return 0.0
-        half_percent_wh = profile.capacity_wh * 0.5 / 100.0
-        return half_percent_wh / effective_power_w * 3600.0
-
     def _night_reserve_measurements(
         self,
         *,
@@ -858,8 +733,7 @@ class LiveControlService:
     def _update_night_baseline_config(self, config: BemsConfig) -> None:
         """Refresh baseline settings and discard values cached under old settings."""
         if not config.control.min_soc_recovery_enabled:
-            self._min_soc_recovery_active.clear()
-            self._min_soc_recovery_reached_min_at.clear()
+            self._min_soc_recovery.clear()
         if self.night_baseline is None:
             return
         self.night_baseline.config = config
