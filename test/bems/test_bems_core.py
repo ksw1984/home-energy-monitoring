@@ -102,12 +102,22 @@ def test_legacy_dlms_power_without_unit_is_interpreted_as_kw():
 def test_positive_meter_import_triggers_discharge_and_soc_falls():
     timestamp = datetime(2026, 1, 1, tzinfo=UTC)
     sample = align_power_samples(
-        [measurement("grid_active_power", 230, source="meter_grid_dlms", timestamp=timestamp)],
-        [measurement("grid_active_power", 210, source="meter_household_dlms", timestamp=timestamp)],
+        [
+            measurement("grid_active_power", 230, source="meter_grid_dlms", timestamp=timestamp),
+        ],
+        [
+            measurement("grid_active_power", 210, source="meter_household_dlms", timestamp=timestamp),
+        ],
         [],
         tolerance_seconds=10,
     )[0]
-    battery = SimulatedBattery(profile=profile(), initial_soc_percent=50, max_output_power_w=800, ramp_seconds=0, timestamp=timestamp)
+    battery = SimulatedBattery(
+        profile=profile(),
+        initial_soc_percent=50,
+        max_output_power_w=800,
+        ramp_seconds=0,
+        timestamp=timestamp,
+    )
     controller = GridBalancingController(deadband_w=20)
     state = asyncio.run(battery.get_state())
     setpoint = controller.calculate_setpoint(
@@ -156,7 +166,11 @@ def test_export_requests_charge_but_honors_800_w_global_and_device_limits():
 def test_simulated_battery_caps_charge_and_discharge_at_configured_limit():
     timestamp = datetime(2026, 1, 1, tzinfo=UTC)
     battery = SimulatedBattery(
-        profile=profile(max_charge_power_w=3500), initial_soc_percent=50, max_output_power_w=800, ramp_seconds=0, timestamp=timestamp
+        profile=profile(max_charge_power_w=3500),
+        initial_soc_percent=50,
+        max_output_power_w=800,
+        ramp_seconds=0,
+        timestamp=timestamp,
     )
 
     asyncio.run(battery.set_power(BatteryPowerCommand(timestamp, 2500)))
@@ -168,7 +182,16 @@ def test_simulated_battery_caps_charge_and_discharge_at_configured_limit():
 
 def test_battery_applies_charge_and_discharge_efficiencies():
     battery = SimulatedBattery(
-        profile=profile(), initial_soc_percent=50, max_output_power_w=1000, ramp_seconds=0, timestamp=datetime(2026, 1, 1, tzinfo=UTC)
+        profile=profile(),
+        initial_soc_percent=50,
+        max_output_power_w=1000,
+        ramp_seconds=0,
+        timestamp=datetime(
+            2026,
+            1,
+            1,
+            tzinfo=UTC,
+        ),
     )
     asyncio.run(battery.set_power(BatteryPowerCommand(battery.timestamp, 100)))
     state = battery.advance_to(battery.timestamp + timedelta(hours=1))
@@ -183,7 +206,13 @@ def test_battery_applies_charge_and_discharge_efficiencies():
 
 def test_battery_ramp_and_soc_boundary_limit_actual_energy():
     t0 = datetime(2026, 1, 1, tzinfo=UTC)
-    battery = SimulatedBattery(profile=profile(), initial_soc_percent=99.9, max_output_power_w=1000, ramp_seconds=10, timestamp=t0)
+    battery = SimulatedBattery(
+        profile=profile(),
+        initial_soc_percent=99.9,
+        max_output_power_w=1000,
+        ramp_seconds=10,
+        timestamp=t0,
+    )
     asyncio.run(battery.set_power(BatteryPowerCommand(t0, 1000)))
     state = battery.advance_to(t0 + timedelta(seconds=10))
     assert state.energy_wh <= 1000
@@ -192,7 +221,13 @@ def test_battery_ramp_and_soc_boundary_limit_actual_energy():
 
 def test_repeated_identical_setpoint_does_not_restart_power_ramp():
     t0 = datetime(2026, 1, 1, tzinfo=UTC)
-    battery = SimulatedBattery(profile=profile(), initial_soc_percent=50, max_output_power_w=1000, ramp_seconds=10, timestamp=t0)
+    battery = SimulatedBattery(
+        profile=profile(),
+        initial_soc_percent=50,
+        max_output_power_w=1000,
+        ramp_seconds=10,
+        timestamp=t0,
+    )
 
     asyncio.run(battery.set_power(BatteryPowerCommand(t0, 500)))
     for second in range(1, 11):
@@ -207,12 +242,24 @@ def test_controller_clamps_output_and_honors_soc_limits():
     controller = GridBalancingController(deadband_w=20)
     state = BatteryState(datetime.now(UTC), 50, 500, 0, 0)
     assert (
-        controller.calculate_setpoint(grid_power_w=1500, state=state, profile=profile(), device_max_output_power_w=700, global_max_output_power_w=800)
+        controller.calculate_setpoint(
+            grid_power_w=1500,
+            state=state,
+            profile=profile(),
+            device_max_output_power_w=700,
+            global_max_output_power_w=800,
+        )
         == -700
     )
     low = BatteryState(datetime.now(UTC), 10, 100, 0, 0)
     assert (
-        controller.calculate_setpoint(grid_power_w=300, state=low, profile=profile(), device_max_output_power_w=700, global_max_output_power_w=800)
+        controller.calculate_setpoint(
+            grid_power_w=300,
+            state=low,
+            profile=profile(),
+            device_max_output_power_w=700,
+            global_max_output_power_w=800,
+        )
         == 0
     )
 
@@ -316,7 +363,13 @@ def test_daytime_reserve_holds_energy_for_the_following_night():
 def test_costs_use_household_tariff_and_export_tariff():
     sample = type("Sample", (), {"grid_w": 1000, "household_w": 600, "heat_pump_w": 400})()
     tariffs = BemsTariffConfig(7.8, 22, 30)
-    baseline, with_battery = interval_cost_cents(sample, battery_power_start_w=0, battery_power_end_w=-600, duration_seconds=3600, tariffs=tariffs)
+    baseline, with_battery = interval_cost_cents(
+        sample,
+        battery_power_start_w=0,
+        battery_power_end_w=-600,
+        duration_seconds=3600,
+        tariffs=tariffs,
+    )
     assert baseline == pytest.approx(26.8)
     assert with_battery == pytest.approx(17.8)
 
