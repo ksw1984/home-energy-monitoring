@@ -124,7 +124,14 @@ def test_historical_simulation_writes_local_reports_but_not_to_database(  # noqa
     )
     start = datetime(2026, 1, 15, 0, tzinfo=UTC)
     points = _historical_points(start=start, grid_w=800, household_w=500)
-    timeseries, database = _run_historical(tmp_path, device=device, settings=settings, start=start, points=points, run_id="test-run")
+    timeseries, database = _run_historical(
+        tmp_path,
+        device=device,
+        settings=settings,
+        start=start,
+        points=points,
+        run_id="test-run",
+    )
 
     report_dir = tmp_path / "test-run"
     assert "Reading grid, household and PV measurements" in caplog.text
@@ -195,7 +202,14 @@ def test_historical_simulation_discharge_only_household_when_soc_is_below_night_
     start = datetime(2026, 1, 15, 0, tzinfo=UTC)
     points = _historical_points(start=start, grid_w=800, household_w=500)
 
-    timeseries, _database = _run_historical(tmp_path, device=device, settings=settings, start=start, points=points, run_id="low-soc")
+    timeseries, _database = _run_historical(
+        tmp_path,
+        device=device,
+        settings=settings,
+        start=start,
+        points=points,
+        run_id="low-soc",
+    )
 
     # 35% SOC is below the shrinking night reserve at 00:00 UTC, so there is no
     # surplus for heat-pump sustain; only household demand may be served.
@@ -211,7 +225,14 @@ def test_historical_simulation_allows_heat_pump_when_household_load_is_low(tmp_p
     start = datetime(2026, 1, 15, 0, tzinfo=UTC)
     points = _historical_points(start=start, grid_w=400, household_w=100)
 
-    timeseries, _database = _run_historical(tmp_path, device=device, settings=settings, start=start, points=points, run_id="low-household")
+    timeseries, _database = _run_historical(
+        tmp_path,
+        device=device,
+        settings=settings,
+        start=start,
+        points=points,
+        run_id="low-household",
+    )
 
     # Low household load leaves enough energy above the shrinking night reserve
     # for heat-pump sustain, so household + heat pump can be served. The
@@ -228,7 +249,14 @@ def test_historical_simulation_allows_heat_pump_when_soc_has_surplus(tmp_path):
     start = datetime(2026, 1, 15, 0, tzinfo=UTC)
     points = _historical_points(start=start, grid_w=800, household_w=500)
 
-    timeseries, _database = _run_historical(tmp_path, device=device, settings=settings, start=start, points=points, run_id="high-soc")
+    timeseries, _database = _run_historical(
+        tmp_path,
+        device=device,
+        settings=settings,
+        start=start,
+        points=points,
+        run_id="high-soc",
+    )
 
     # With high SOC there is clear surplus above the night reserve, so the heat
     # pump may discharge in addition to household demand.

@@ -4,52 +4,82 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## 0.14.0 - 2026-12-11
+
+### Added
+
+- Record completed BEMS night household baselines independently of measured-reserve use via
+  `night.baseline_estimation.record`, with local `start_at` gating (no pre-start record/recompute/selection).
+- Add `bems-night-baseline --from`/`--from-datetime` (default: config `start_at`) to backfill from a defined start and
+  skip pre-start nights explicitly.
+- Add `night.baseline_estimation.min_household_power_w` sanity check (default 50 W): post-battery-addback nights below
+  the threshold are stored as invalid.
+
+### Changed
+
+- Decouple night-baseline recording from measured-reserve activation (`record` stores night records; `enabled` selects
+  the measured reserve; fixed reserve remains fallback).
+- Night-baseline selection ignores pre-start and battery-adjustment-incompatible nights to avoid mixed baseline modes.
+
 ## 0.13.0 - 2026-12-10
 
 ### Added
 
-- Add configurable live BEMS min-SOC recovery: when SOC falls below `min_soc - min_soc_recovery_threshold_percent`, charge at a bounded fixed power until min SOC plus a small half-percent hold is reached. Recovery is interrupted by PV/normal charging and restarts only after a configurable PV-quiet window.
+- Add configurable live BEMS min-SOC recovery: when SOC falls below `min_soc - min_soc_recovery_threshold_percent`,
+  charge at a bounded fixed power until min SOC plus a small half-percent hold is reached. Recovery is interrupted by
+  PV/normal charging and restarts only after a configurable PV-quiet window.
 
 ## 0.12.1 - 2026-11-27
 
 ### Fixed
 
-- Calculate BEMS night household reserve from the full dusk-dawn night window duration (with configured margins) as a daytime build target, while shrinking the reserve during the night window so energy saved below baseline becomes available for heat-pump discharge.
+- Calculate BEMS night household reserve from the full dusk-dawn night window duration (with configured margins) as a
+  daytime build target, while shrinking the reserve during the night window so energy saved below baseline becomes
+  available for heat-pump discharge.
 
 ## 0.12.0 - 2026-11-27
 
 ### Changed
 
-- Keep the calculated BEMS night household reserve active during daytime until the next dawn+margin boundary, so heat-pump discharge uses only energy above the expected household reserve while household demand remains protected.
+- Keep the calculated BEMS night household reserve active during daytime until the next dawn+margin boundary, so
+  heat-pump discharge uses only energy above the expected household reserve while household demand remains protected.
 
 ## 0.11.9 - 2026-11-26
 
 ### Fixed
 
-- Send a best-effort zero-power shutdown failsafe to live BEMS batteries on SIGTERM/SIGINT/container stop, with timeout and graceful bus shutdown.
+- Send a best-effort zero-power shutdown failsafe to live BEMS batteries on SIGTERM/SIGINT/container stop, with timeout
+  and graceful bus shutdown.
 
 ## 0.11.8 - 2026-11-26
 
 ### Fixed
 
-- Allow formula calculator inputs to declare a `default` value used only in-memory when a measurement is missing; use `pv_power: default 0` so `household_power_draw` is still calculated when the Fronius inverter is offline.
+- Allow formula calculator inputs to declare a `default` value used only in-memory when a measurement is missing; use
+  `pv_power: default 0` so `household_power_draw` is still calculated when the Fronius inverter is offline.
 
 ## 0.11.7 - 2026-11-26
 
 ### Fixed
 
-- Initialize and reload Zendure live devices by writing and readback-verifying `inverseMaxPower` to the effective BEMS discharge limit, preventing device-side caps (for example 800 W after disconnecting Zendure HEMS) from silently clipping requested power.
+- Initialize and reload Zendure live devices by writing and readback-verifying `inverseMaxPower` to the effective BEMS
+  discharge limit, preventing device-side caps (for example 800 W after disconnecting Zendure HEMS) from silently
+  clipping requested power.
 
 ### Changed
 
 - Quiet BEMS live logs by setting `httpx`/`httpcore` to `WARNING` and moving text-file backup writes to `DEBUG`.
-- Add `bems.control.command_log_enabled` (default `false`) to disable CSV command logging while keeping `command_log_csv` as the path.
+- Add `bems.control.command_log_enabled` (default `false`) to disable CSV command logging while keeping
+  `command_log_csv` as the path.
 
 ## 0.11.6 - 2026-11-25
 
 ### Added
 
-- Gate heat-pump discharge with `control.min_heat_pump_sustain_s` and `control.heat_pump_reference_power_w`: a burst may only start when the energy above the night reserve covers the configured window at the reference load. Once started, it runs until the reserve is reached instead of being re-checked each cycle. Set the sustain time to 0 to keep the previous behaviour.
+- Gate heat-pump discharge with `control.min_heat_pump_sustain_s` and `control.heat_pump_reference_power_w`: a burst may
+  only start when the energy above the night reserve covers the configured window at the reference load. Once started,
+  it runs until the reserve is reached instead of being re-checked each cycle. Set the sustain time to 0 to keep the
+  previous behaviour.
 
 ## 0.11.5 - 2026-11-25
 
@@ -59,35 +89,45 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- Accept a household meter sample that is a few milliseconds newer than the grid sample when aligning live BEMS inputs, instead of requesting 0 W for one control cycle.
-- Write live battery actual power, SOC, and stored energy with the grid sample's UTC offset so one measurement batch does not mix timezone representations.
+- Accept a household meter sample that is a few milliseconds newer than the grid sample when aligning live BEMS inputs,
+  instead of requesting 0 W for one control cycle.
+- Write live battery actual power, SOC, and stored energy with the grid sample's UTC offset so one measurement batch
+  does not mix timezone representations.
 
 ## 0.11.4 - 2026-11-24
 
 ### Changed
 
-- Store live BEMS power in kW and battery energy in kWh, matching HEMS meter units; keep controller calculations in W and Wh.
+- Store live BEMS power in kW and battery energy in kWh, matching HEMS meter units; keep controller calculations in W
+  and Wh.
 - Store persisted night-baseline energy and power in kWh and kW, with matching `_kwh` and `_kw` field names.
-- Name the power readback attached to a command `battery_command_reported_power` to distinguish it from the requested setpoint and ongoing battery power.
-- Rename the HEMS MQTT publish interval and BEMS database polling interval to show which process uses each setting; MQTT control remains message-driven.
+- Name the power readback attached to a command `battery_command_reported_power` to distinguish it from the requested
+  setpoint and ongoing battery power.
+- Rename the HEMS MQTT publish interval and BEMS database polling interval to show which process uses each setting; MQTT
+  control remains message-driven.
 
 ## 0.11.3 - 2026-11-24
 
 ### Fixed
 
-- Prevent the live mock controller from compensating battery power against unchanged HEMS meter values, which caused requested battery power to grow on each control cycle.
+- Prevent the live mock controller from compensating battery power against unchanged HEMS meter values, which caused
+  requested battery power to grow on each control cycle.
 - Write healthy live status flags only when a problem occurs to reduce redundant InfluxDB points.
 
 ## 0.11.2 - 2026-11-24
 
 ### Added
 
-- Zendure SolarFlow live adapter using the local ZenSDK HTTP API, with identity checks and explicitly gated power commands.
+- Zendure SolarFlow live adapter using the local ZenSDK HTTP API, with identity checks and explicitly gated power
+  commands.
 - InfluxDB command events for requested power, delivered power, and command outcome.
-- Prefix live battery and stored night-baseline metrics with `battery_` and `night_`; keep firmware compatibility as an internal control check instead of an Influx measurement.
-- Use `battery_` names in historical simulation output too, drop legacy Influx metric-name fallbacks, and keep only `battery_device_alive` for device read availability.
+- Prefix live battery and stored night-baseline metrics with `battery_` and `night_`; keep firmware compatibility as an
+  internal control check instead of an Influx measurement.
+- Use `battery_` names in historical simulation output too, drop legacy Influx metric-name fallbacks, and keep only
+  `battery_device_alive` for device read availability.
 - Clarify that the night reserve covers household baseline energy through the night.
-- Allow household demand to use the night reserve while limiting additional heat-pump discharge to energy above that reserve; write healthy status flags only when a problem occurs.
+- Allow household demand to use the night reserve while limiting additional heat-pump discharge to energy above that
+  reserve; write healthy status flags only when a problem occurs.
 - Time-based energy integration for the live mock battery, including profile efficiency and SOC limits.
 
 ### Fixed
@@ -99,7 +139,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
-- Update runtime and development dependencies, including security fixes for HTTP, certificate, file-locking, and virtual-environment dependencies.
+- Update runtime and development dependencies, including security fixes for HTTP, certificate, file-locking, and
+  virtual-environment dependencies.
 - Update the HEMS and BEMS deployment examples to use image version `0.11.1`.
 
 ### Fixed
@@ -110,26 +151,37 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
-- HEMS and BEMS run as independent processes and Docker images. HEMS publishes configured grid and household meter readings to BEMS through an authenticated Mosquitto broker; the default publication interval is 1 s and is independent of database storage.
-- Docker Compose deployment for separate HEMS and BEMS services, plus a multi-platform GHCR release build for ARM64 and AMD64.
-- BEMS runtime configuration reload for numeric control and power limits. If a new limit is lower, BEMS immediately clamps the active battery target.
-- BEMS night-reserve estimation from recent measured household demand, with tools to backfill and inspect completed nights.
+- HEMS and BEMS run as independent processes and Docker images. HEMS publishes configured grid and household meter
+  readings to BEMS through an authenticated Mosquitto broker; the default publication interval is 1 s and is independent
+  of database storage.
+- Docker Compose deployment for separate HEMS and BEMS services, plus a multi-platform GHCR release build for ARM64 and
+  AMD64.
+- BEMS runtime configuration reload for numeric control and power limits. If a new limit is lower, BEMS immediately
+  clamps the active battery target.
+- BEMS night-reserve estimation from recent measured household demand, with tools to backfill and inspect completed
+  nights.
 - Mock live-battery runs, command logging for battery setpoints, and CSV export of mock commands.
 - Battery support for Marstek Venus E 3.0 and Anker SOLIX Solarbank Max AC, plus a local Zendure ZenSDK client.
 - Fractional-second polling intervals for DLMS collectors.
 
 ### Changed
 
-- HEMS collectors, calculators, estimators, and manager now live under `src/hems`; shared measurement types and the MQTT boundary live under `src/shared`.
-- HEMS and BEMS use the repository-root `config.yaml`. BEMS live control consumes grid and household meter values over MQTT; PV is not a live input, while historical simulations and reports continue to use stored measurements.
-- BEMS controller calculations compensate for measured battery charge/discharge power when deriving the grid demand target.
+- HEMS collectors, calculators, estimators, and manager now live under `src/hems`; shared measurement types and the MQTT
+  boundary live under `src/shared`.
+- HEMS and BEMS use the repository-root `config.yaml`. BEMS live control consumes grid and household meter values over
+  MQTT; PV is not a live input, while historical simulations and reports continue to use stored measurements.
+- BEMS controller calculations compensate for measured battery charge/discharge power when deriving the grid demand
+  target.
 - HTTP-based collectors use asynchronous HTTPX clients.
-- Per-collector `storage_interval` separates database writes from collection cadence. DLMS fast polling reads only `16.7.0`; cumulative energy totals `1.8.0`/`2.8.0` are read hourly on the same connection.
-- The Shelly kitchen-light schedule switches off 20 minutes after sunrise and on 20 minutes before sunset, alongside its fixed schedule events.
+- Per-collector `storage_interval` separates database writes from collection cadence. DLMS fast polling reads only
+  `16.7.0`; cumulative energy totals `1.8.0`/`2.8.0` are read hourly on the same connection.
+- The Shelly kitchen-light schedule switches off 20 minutes after sunrise and on 20 minutes before sunset, alongside its
+  fixed schedule events.
 
 ### Fixed
 
-- Stale live meter input requests 0 W from the battery, stopping charge and discharge. `max_measurement_age_s` remains specific to historical simulation and replay.
+- Stale live meter input requests 0 W from the battery, stopping charge and discharge. `max_measurement_age_s` remains
+  specific to historical simulation and replay.
 
 ## 0.10.1 - 2026-10-03
 

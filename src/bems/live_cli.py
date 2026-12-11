@@ -135,7 +135,9 @@ async def _run(*, dry_run: bool, once: bool, mock_csv: str) -> None:
         batteries, clients = create_adapters(devices, config, dry_run=dry_run)
         mock_device_ids = set(batteries) if dry_run else {device.id for device in devices if device.attributes.get("mock") is True}
         service_config = with_mock_identities(config, device_ids=mock_device_ids)
-        night_baseline = NightBaselineProvider(config, input_database) if config.night.baseline_estimation.enabled and input_database else None
+        night_estimation = config.night.baseline_estimation
+        baseline_active = (night_estimation.record or night_estimation.enabled) and input_database is not None
+        night_baseline = NightBaselineProvider(config, input_database) if baseline_active else None
         bus = MeasurementBus()
         command_log_csv = config.control.command_log_csv if config.control.command_log_enabled else None
         service = LiveControlService(

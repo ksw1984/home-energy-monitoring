@@ -156,12 +156,48 @@ class NightBaselineProvider:
 
     @property
     def enabled(self) -> bool:
-        """Return whether measured baseline selection is configured."""
+        """Return whether measured baseline selection is used for reserve control."""
         return self.estimation.enabled and self.repository is not None
+
+    @property
+    def record_enabled(self) -> bool:
+        """Return whether completed nights should be aggregated and stored."""
+        return self.estimation.record and self.repository is not None
+
+    @property
+    def active(self) -> bool:
+        """Return whether the provider should be created for record or baseline use."""
+        return (self.estimation.record or self.estimation.enabled) and self.repository is not None
+
+    def _night_window(self, evening: date):
+        return night_window_for_evening(
+            evening,
+            latitude=self.night.latitude,
+            longitude=self.night.longitude,
+            timezone=self.night.timezone,
+            dusk_margin_minutes=self.night.dusk_margin_minutes,
+            dawn_margin_minutes=self.night.dawn_margin_minutes,
+        )
+
+    def _is_after_start(self, evening: date) -> bool:
+        start_at = self.estimation.start_at
+        if start_at is None:
+            return True
+        return self._night_window(evening).start >= start_at
+
+    def _min_night_date(self) -> date | None:
+        start_at = self.estimation.start_at
+        if start_at is None:
+            return None
+        local_date = start_at.astimezone(ZoneInfo(self.night.timezone)).date()
+        # If start_at falls after this evening's window start, exclude that evening.
+        if self._night_window(local_date).start < start_at:
+            return local_date + timedelta(days=1)
+        return local_date
 
     async def refresh_completed_night(self, now: datetime) -> None:
         """Aggregate and persist the newest completed night once."""
-        if not self.enabled or self.database is None:
+        if not self.record_enabled or self.database is None:
             return
         evening = last_completed_night(
             now,
@@ -173,9 +209,15 @@ class NightBaselineProvider:
         )
         if evening == self._last_refreshed_night:
             return
+        if not self._is_after_start(evening):
+            self._last_refreshed_night = evening
+            return
         try:
             night = await self.recalculate_night(evening)
             await self.store_night(night)
+        except ValueError as exc:
+            logger.info("BEMS night baseline skipped for %s: %s", evening, exc)
+            return
         except Exception:
             logger.exception("BEMS night baseline update failed for %s", evening)
             return
@@ -197,6 +239,8 @@ class NightBaselineProvider:
         meter_includes_battery: bool | None = None,
     ) -> NightHouseholdEnergy:
         """Aggregate one evening from raw history and refresh cached choices."""
+        if not self._is_after_start(evening):
+            raise ValueError(f"night {evening} is before baseline start_at {self.estimation.start_at}")
         include_battery = self.estimation.household_meter_includes_battery if meter_includes_battery is None else meter_includes_battery
         night = await self._aggregate_night(evening, meter_includes_battery=include_battery)
         self._nights[evening] = night
@@ -209,7 +253,12 @@ class NightBaselineProvider:
             raise RuntimeError("night baseline repository is not configured")
         await self.repository.store(night)
 
-    async def selection_for(self, timestamp: datetime) -> tuple[date | None, list[NightHouseholdEnergy], float | None]:
+    async def selection_for(
+        self,
+        timestamp: datetime,
+        *,
+        meter_includes_battery: bool | None = None,
+    ) -> tuple[date | None, list[NightHouseholdEnergy], float | None]:
         """Return the target night, selected nights, and resulting power."""
         if not self.enabled:
             return None, [], None
@@ -221,15 +270,18 @@ class NightBaselineProvider:
             dusk_margin_minutes=self.night.dusk_margin_minutes,
             dawn_margin_minutes=self.night.dawn_margin_minutes,
         )
-        if target is None:
+        if target is None or not self._is_after_start(target):
             return None, [], None
         await self._ensure_loaded(target)
+        include_battery = self.estimation.household_meter_includes_battery if meter_includes_battery is None else meter_includes_battery
         weekdays = self.estimation.selection.get(weekday_key(target), ())
         selected = select_nights(
             target_night_date=target,
             nights=self._nights,
             weekdays=weekdays,
             max_age_days=self.estimation.max_age_days,
+            require_battery_adjusted=include_battery,
+            min_night_date=self._min_night_date(),
         )
         power_w = select_baseline_power_w(
             target_night_date=target,
@@ -240,6 +292,8 @@ class NightBaselineProvider:
             safety_factor=self.estimation.safety_factor,
             min_power_w=self.estimation.min_power_w,
             max_power_w=self.estimation.max_power_w,
+            require_battery_adjusted=include_battery,
+            min_night_date=self._min_night_date(),
         )
         return target, selected, power_w
 
@@ -268,19 +322,21 @@ class NightBaselineProvider:
             dusk_margin_minutes=self.night.dusk_margin_minutes,
             dawn_margin_minutes=self.night.dawn_margin_minutes,
         )
-        if target is None:
+        if target is None or not self._is_after_start(target):
             return None
         if target in self._baseline_cache:
             return self._baseline_cache[target]
 
         await self._ensure_loaded(target)
+        include_battery = self.estimation.household_meter_includes_battery if meter_includes_battery is None else meter_includes_battery
         if recompute:
-            include_battery = self.estimation.household_meter_includes_battery if meter_includes_battery is None else meter_includes_battery
             for candidate in previous_night_dates(
                 target,
                 self.estimation.selection.get(weekday_key(target), ()),
                 self.estimation.max_age_days,
             ):
+                if not self._is_after_start(candidate):
+                    continue
                 night = self._nights.get(candidate)
                 if night is None or not night.valid:
                     try:
@@ -297,6 +353,8 @@ class NightBaselineProvider:
             safety_factor=self.estimation.safety_factor,
             min_power_w=self.estimation.min_power_w,
             max_power_w=self.estimation.max_power_w,
+            require_battery_adjusted=include_battery,
+            min_night_date=self._min_night_date(),
         )
         self._baseline_cache[target] = power_w
         return power_w
@@ -362,6 +420,7 @@ class NightBaselineProvider:
             household_meter_includes_battery=meter_includes_battery,
             max_gap_s=self.estimation.max_gap_s,
             min_valid_ratio=self.estimation.min_valid_ratio,
+            min_avg_power_w=self.estimation.min_household_power_w,
         )
 
     def _invalidate_from(self, evening: date) -> None:

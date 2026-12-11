@@ -128,7 +128,12 @@ def test_marstek_state_normalizes_soc_energy_and_power():
 def test_marstek_identity_reads_model_and_exact_reported_version_token():
     """Compatibility gating uses the identity returned by the local device API."""
     client = FakeMarstekClient([{"device": "VenusE", "ver": 150}])
-    battery = MarstekBatteryAdapter(client=client, capacity_wh=5120, max_charge_power_w=2500, max_discharge_power_w=2500)
+    battery = MarstekBatteryAdapter(
+        client=client,
+        capacity_wh=5120,
+        max_charge_power_w=2500,
+        max_discharge_power_w=2500,
+    )
 
     identity = asyncio.run(battery.get_identity())
 
