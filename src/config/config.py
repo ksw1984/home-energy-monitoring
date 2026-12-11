@@ -1,7 +1,9 @@
 import os
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import yaml
 from dotenv import load_dotenv
@@ -172,9 +174,17 @@ class BemsControlConfig:
 
 @dataclass(frozen=True)
 class BemsNightBaselineEstimationConfig:
-    """Configuration for the measured household night baseline."""
+    """Configuration for the measured household night baseline.
+
+    `record` stores completed night records. `enabled` uses the measured
+    baseline for the reserve calculation; when disabled the fixed baseline is
+    used as fallback.
+    """
 
     enabled: bool
+    record: bool
+    start_at: datetime | None
+    min_household_power_w: float
     measurement: str
     safety_factor: float
     max_age_days: int
@@ -409,11 +419,19 @@ def load_calculator_configs(
     return configs
 
 
-def _load_night_baseline_estimation(raw: dict[str, Any]) -> BemsNightBaselineEstimationConfig:  # noqa: C901, PLR0912 - field-specific validation errors stay beside their checks.
+def _load_night_baseline_estimation(  # noqa: C901, PLR0912, PLR0915 - field-specific validation errors stay beside their checks.
+    raw: dict[str, Any],
+    *,
+    timezone_name: str,
+) -> BemsNightBaselineEstimationConfig:
     """Parse and validate the measured night-baseline configuration."""
     enabled = raw.get("enabled", False)
     if not isinstance(enabled, bool):
         raise TypeError("BEMS night.baseline_estimation.enabled must be a boolean")
+
+    record = raw.get("record", enabled)
+    if not isinstance(record, bool):
+        raise TypeError("BEMS night.baseline_estimation.record must be a boolean")
 
     includes_battery = raw.get("household_meter_includes_battery", True)
     if not isinstance(includes_battery, bool):
@@ -435,8 +453,22 @@ def _load_night_baseline_estimation(raw: dict[str, Any]) -> BemsNightBaselineEst
             raise ValueError(f"BEMS night.baseline_estimation.selection.{key} contains unknown weekdays: {invalid}")
         selection[key] = tuple(values)
 
+    raw_start_at = raw.get("start_at")
+    start_at: datetime | None = None
+    if raw_start_at is not None:
+        if not isinstance(raw_start_at, str) or not raw_start_at.strip():
+            raise ValueError("BEMS night.baseline_estimation.start_at must be a non-empty datetime string")
+        try:
+            start_at = datetime.fromisoformat(raw_start_at.strip())
+        except ValueError as exc:
+            raise ValueError("BEMS night.baseline_estimation.start_at must be an ISO datetime like '2026-11-16 15:00'") from exc
+        start_at = start_at.replace(tzinfo=ZoneInfo(timezone_name)) if start_at.tzinfo is None else start_at.astimezone(ZoneInfo(timezone_name))
+
     config = BemsNightBaselineEstimationConfig(
         enabled=enabled,
+        record=record,
+        start_at=start_at,
+        min_household_power_w=float(raw.get("min_household_power_w", 50.0)),
         measurement=str(raw.get("measurement", "bems_night_household")),
         safety_factor=float(raw.get("safety_factor", 1.15)),
         max_age_days=int(raw.get("max_age_days", 28)),
@@ -448,6 +480,8 @@ def _load_night_baseline_estimation(raw: dict[str, Any]) -> BemsNightBaselineEst
         household_meter_includes_battery=includes_battery,
         selection=selection,
     )
+    if config.start_at is None and (config.record or config.enabled):
+        raise ValueError("BEMS night.baseline_estimation.start_at is required when record or enabled is true")
     if not config.measurement:
         raise ValueError("BEMS night.baseline_estimation.measurement must not be empty")
     if config.safety_factor <= 0:
@@ -460,6 +494,8 @@ def _load_night_baseline_estimation(raw: dict[str, Any]) -> BemsNightBaselineEst
         raise ValueError("BEMS night.baseline_estimation.min_valid_ratio must be in (0, 1]")
     if config.max_gap_s <= 0:
         raise ValueError("BEMS night.baseline_estimation.max_gap_s must be positive")
+    if config.min_household_power_w < 0:
+        raise ValueError("BEMS night.baseline_estimation.min_household_power_w cannot be negative")
     if not 0 <= config.min_power_w < config.max_power_w:
         raise ValueError("BEMS night.baseline_estimation power limits must satisfy 0 <= min < max")
     return config
@@ -575,14 +611,15 @@ def _load_bems_config(config_data: dict[str, Any]) -> BemsConfig:  # noqa: C901,
     if control.min_heat_pump_sustain_s < 0 or control.heat_pump_reference_power_w < 0:
         raise ValueError("BEMS heat-pump sustain time and reference power cannot be negative")
 
+    night_timezone = str(raw_night.get("timezone", config_data.get("collection", {}).get("timezone", "Europe/Berlin")))
     night = BemsNightConfig(
         baseline_household_w=float(raw_night.get("baseline_household_w", 250.0)),
         latitude=float(raw_night.get("latitude", 52.4)),
         longitude=float(raw_night.get("longitude", 13.7)),
-        timezone=str(raw_night.get("timezone", config_data.get("collection", {}).get("timezone", "Europe/Berlin"))),
+        timezone=night_timezone,
         dusk_margin_minutes=int(raw_night.get("dusk_margin_minutes", 30)),
         dawn_margin_minutes=int(raw_night.get("dawn_margin_minutes", 30)),
-        baseline_estimation=_load_night_baseline_estimation(raw_baseline_estimation),
+        baseline_estimation=_load_night_baseline_estimation(raw_baseline_estimation, timezone_name=night_timezone),
     )
     if night.baseline_household_w < 0 or min(night.dusk_margin_minutes, night.dawn_margin_minutes) < 0:
         raise ValueError("BEMS night baseline and margins cannot be negative")

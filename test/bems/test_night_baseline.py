@@ -340,9 +340,12 @@ def test_disabled_baseline_never_queries_the_database():
 
 
 def test_baseline_estimation_config_defaults_are_safe():
-    estimation = _load_night_baseline_estimation({})
+    estimation = _load_night_baseline_estimation({}, timezone_name="Europe/Berlin")
 
     assert estimation.enabled is False
+    assert estimation.record is False
+    assert estimation.start_at is None
+    assert estimation.min_household_power_w == 50.0
     assert estimation.measurement == "bems_night_household"
     assert estimation.safety_factor == 1.15
     assert estimation.selection["Wed"] == ("Wed", "Thu", "Fri", "Mon", "Tue")

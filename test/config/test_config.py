@@ -2,6 +2,7 @@ from unittest.mock import patch
 
 from src.config.config import (
     _load_bems_config,
+    _load_night_baseline_estimation,
     CollectionConfig,
     ComponentConfig,
     Config,
@@ -330,3 +331,26 @@ def test_component_config_rejects_invalid_storage_interval(storage_interval):
             },
             "collectors",
         )
+
+
+def test_night_baseline_estimation_parses_record_start_at_and_sanity_threshold():
+    estimation = _load_night_baseline_estimation(
+        {
+            "record": True,
+            "enabled": False,
+            "start_at": "2026-11-16 15:00",
+            "min_household_power_w": 50,
+        },
+        timezone_name="Europe/Berlin",
+    )
+
+    assert estimation.record is True
+    assert estimation.enabled is False
+    assert estimation.start_at is not None
+    assert estimation.start_at.isoformat() == "2026-11-16T15:00:00+01:00"
+    assert estimation.min_household_power_w == 50.0
+
+
+def test_night_baseline_estimation_requires_start_at_when_record_or_enabled():
+    with pytest.raises(ValueError, match="start_at is required"):
+        _load_night_baseline_estimation({"record": True, "enabled": False}, timezone_name="Europe/Berlin")
