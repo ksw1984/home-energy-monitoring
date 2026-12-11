@@ -156,12 +156,38 @@ class NightBaselineProvider:
 
     @property
     def enabled(self) -> bool:
-        """Return whether measured baseline selection is configured."""
+        """Return whether measured baseline selection is used for reserve control."""
         return self.estimation.enabled and self.repository is not None
+
+    @property
+    def record_enabled(self) -> bool:
+        """Return whether completed nights should be aggregated and stored."""
+        return self.estimation.record and self.repository is not None
+
+    @property
+    def active(self) -> bool:
+        """Return whether the provider should be created for record or baseline use."""
+        return (self.estimation.record or self.estimation.enabled) and self.repository is not None
+
+    def _night_window(self, evening: date):
+        return night_window_for_evening(
+            evening,
+            latitude=self.night.latitude,
+            longitude=self.night.longitude,
+            timezone=self.night.timezone,
+            dusk_margin_minutes=self.night.dusk_margin_minutes,
+            dawn_margin_minutes=self.night.dawn_margin_minutes,
+        )
+
+    def _is_after_start(self, evening: date) -> bool:
+        start_at = self.estimation.start_at
+        if start_at is None:
+            return True
+        return self._night_window(evening).start >= start_at
 
     async def refresh_completed_night(self, now: datetime) -> None:
         """Aggregate and persist the newest completed night once."""
-        if not self.enabled or self.database is None:
+        if not self.record_enabled or self.database is None:
             return
         evening = last_completed_night(
             now,
@@ -173,9 +199,15 @@ class NightBaselineProvider:
         )
         if evening == self._last_refreshed_night:
             return
+        if not self._is_after_start(evening):
+            self._last_refreshed_night = evening
+            return
         try:
             night = await self.recalculate_night(evening)
             await self.store_night(night)
+        except ValueError as exc:
+            logger.info("BEMS night baseline skipped for %s: %s", evening, exc)
+            return
         except Exception:
             logger.exception("BEMS night baseline update failed for %s", evening)
             return
@@ -197,6 +229,8 @@ class NightBaselineProvider:
         meter_includes_battery: bool | None = None,
     ) -> NightHouseholdEnergy:
         """Aggregate one evening from raw history and refresh cached choices."""
+        if not self._is_after_start(evening):
+            raise ValueError(f"night {evening} is before baseline start_at {self.estimation.start_at}")
         include_battery = self.estimation.household_meter_includes_battery if meter_includes_battery is None else meter_includes_battery
         night = await self._aggregate_night(evening, meter_includes_battery=include_battery)
         self._nights[evening] = night
@@ -221,7 +255,7 @@ class NightBaselineProvider:
             dusk_margin_minutes=self.night.dusk_margin_minutes,
             dawn_margin_minutes=self.night.dawn_margin_minutes,
         )
-        if target is None:
+        if target is None or not self._is_after_start(target):
             return None, [], None
         await self._ensure_loaded(target)
         weekdays = self.estimation.selection.get(weekday_key(target), ())
@@ -268,7 +302,7 @@ class NightBaselineProvider:
             dusk_margin_minutes=self.night.dusk_margin_minutes,
             dawn_margin_minutes=self.night.dawn_margin_minutes,
         )
-        if target is None:
+        if target is None or not self._is_after_start(target):
             return None
         if target in self._baseline_cache:
             return self._baseline_cache[target]
@@ -281,6 +315,8 @@ class NightBaselineProvider:
                 self.estimation.selection.get(weekday_key(target), ()),
                 self.estimation.max_age_days,
             ):
+                if not self._is_after_start(candidate):
+                    continue
                 night = self._nights.get(candidate)
                 if night is None or not night.valid:
                     try:

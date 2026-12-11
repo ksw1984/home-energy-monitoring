@@ -23,13 +23,14 @@ def _parse_date(value: str) -> date:
         raise argparse.ArgumentTypeError(f"invalid ISO date: {value}") from exc
 
 
-async def _run(args: argparse.Namespace) -> None:
+async def _run(args: argparse.Namespace) -> None:  # noqa: C901 - CLI flow keeps validation, backfill, and reporting together.
     """Backfill completed nights and/or show the selected baseline."""
     bems = config_obj.bems
     if bems is None:
         raise RuntimeError("BEMS configuration was not loaded")
-    if not bems.night.baseline_estimation.enabled:
-        raise RuntimeError("BEMS night.baseline_estimation.enabled is false")
+    estimation = bems.night.baseline_estimation
+    if not (estimation.record or estimation.enabled):
+        raise RuntimeError("BEMS night.baseline_estimation.record and enabled are both false")
 
     databases = create_databases(config_obj)
     try:
@@ -56,13 +57,13 @@ async def _run(args: argparse.Namespace) -> None:
             for days_back in range(args.backfill_days, 0, -1):
                 evening = local_today - timedelta(days=days_back)
                 window = night_window_for_evening(evening, **schedule)
+                if estimation.start_at is not None and window.start < estimation.start_at:
+                    print(f"skip {evening}: before start_at {estimation.start_at.isoformat()}")
+                    continue
                 if window.end > now:
                     print(f"skip {evening}: night has not ended yet")
                     continue
-                # Historical household references are gross. The configured
-                # household_meter_includes_battery flag describes the live bus
-                # meter and would make old nights invalid without live battery data.
-                night = await provider.recalculate_night(evening, meter_includes_battery=False)
+                night = await provider.recalculate_night(evening)
                 await provider.store_night(night)
                 print(
                     f"stored {evening}: {night.energy_wh:.1f} Wh / {night.duration_h:.2f} h "

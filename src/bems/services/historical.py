@@ -145,7 +145,8 @@ async def simulate_historical(  # noqa: C901, PLR0912, PLR0913, PLR0915 - orches
         reference_power_w=config.control.heat_pump_reference_power_w,
     )
     heat_pump_active: dict[str, bool] = {}
-    night_baseline = NightBaselineProvider(config, history_database) if config.night.baseline_estimation.enabled else None
+    night_estimation = config.night.baseline_estimation
+    night_baseline = NightBaselineProvider(config, history_database) if (night_estimation.record or night_estimation.enabled) else None
     batteries: dict[str, SimulatedBattery] = {}
     previous_samples = {}
     previous_actual_powers: dict[str, float] = {}
