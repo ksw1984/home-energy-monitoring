@@ -153,7 +153,17 @@ def test_anker_tcp_client_encodes_signed_int32_write_and_validates_response():
         return received
 
     received = asyncio.run(run())
-    assert received == [bytes((0x10,)) + struct.pack(">HHBHH", POWER_SETPOINT_REGISTER, 2, 4, 0xFFFF, 0xF830)]
+    assert received == [
+        bytes((0x10,))
+        + struct.pack(
+            ">HHBHH",
+            POWER_SETPOINT_REGISTER,
+            2,
+            4,
+            0xFFFF,
+            0xF830,
+        )
+    ]
 
 
 def test_anker_tcp_client_times_out_on_nonresponsive_device():
@@ -185,7 +195,13 @@ def test_anker_tcp_client_parses_modbus_device_identification():
             payload = bytes((0x2B, 0x0E, 0x01, 0x01, 0x00, 0x00, 0x03))
             for object_id, value in ((0, b"Anker"), (1, b"A17E2"), (2, b"1.0.0")):
                 payload += bytes((object_id, len(value))) + value
-            response_header = struct.pack(">HHHB", struct.unpack(">H", header[:2])[0], 0, len(payload) + 1, header[6])
+            response_header = struct.pack(
+                ">HHHB",
+                struct.unpack(">H", header[:2])[0],
+                0,
+                len(payload) + 1,
+                header[6],
+            )
             writer.write(response_header + payload)
             await writer.drain()
             writer.close()

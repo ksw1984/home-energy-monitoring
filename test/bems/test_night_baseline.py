@@ -359,8 +359,22 @@ def test_aggregate_household_energy_marks_near_zero_post_addback_invalid():
         night_date=date(2026, 11, 18),
         window_start=datetime(2026, 11, 18, 18, 0, tzinfo=UTC),
         window_end=datetime(2026, 11, 19, 6, 0, tzinfo=UTC),
-        household_points=[(datetime(2026, 11, 18, 18, 0, tzinfo=UTC) + timedelta(minutes=10 * index), 200.0) for index in range(73)],
-        battery_points=[[(datetime(2026, 11, 18, 18, 0, tzinfo=UTC) + timedelta(minutes=10 * index), 200.0) for index in range(73)]],
+        household_points=[
+            (
+                datetime(2026, 11, 18, 18, 0, tzinfo=UTC) + timedelta(minutes=10 * index),
+                200.0,
+            )
+            for index in range(73)
+        ],
+        battery_points=[
+            [
+                (
+                    datetime(2026, 11, 18, 18, 0, tzinfo=UTC) + timedelta(minutes=10 * index),
+                    200.0,
+                )
+                for index in range(73)
+            ]
+        ],
         household_meter_includes_battery=True,
         max_gap_s=900.0,
         min_valid_ratio=0.9,
@@ -375,7 +389,11 @@ def test_aggregate_household_energy_marks_near_zero_post_addback_invalid():
 def test_select_baseline_ignores_unadjusted_nights_when_battery_adjustment_required():
     target = date(2026, 11, 18)
     nights = {
-        date(2026, 11, 11): night_record(date(2026, 11, 11), 200, 10),  # Wed, unadjusted
+        date(2026, 11, 11): night_record(
+            date(2026, 11, 11),
+            200,
+            10,
+        ),  # Wed, unadjusted
         date(2026, 11, 4): NightHouseholdEnergy(
             night_date=date(2026, 11, 4),
             window_start=datetime(2026, 11, 4, 18, 0, tzinfo=UTC),
@@ -444,7 +462,16 @@ def test_provider_record_only_stores_but_does_not_use_measured_baseline():
     # Cover the full night window (>=90% coverage) with 2-minute samples (<= max_gap_s).
     sample_count = int((window.end - window.start).total_seconds() // 120) + 1
     database = MemoryDatabase(
-        [Measurement(window.start + timedelta(minutes=2 * index), household.source, household.metric, 300.0, "W") for index in range(sample_count)]
+        [
+            Measurement(
+                window.start + timedelta(minutes=2 * index),
+                household.source,
+                household.metric,
+                300.0,
+                "W",
+            )
+            for index in range(sample_count)
+        ]
     )
     provider = NightBaselineProvider(config, database)
 

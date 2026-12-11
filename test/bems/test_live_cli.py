@@ -51,7 +51,9 @@ def test_write_mock_commands_writes_header_for_idle_mock(tmp_path):
 
     _write_mock_commands(path, {"test_live": adapter})
 
-    assert path.read_text(encoding="utf-8").splitlines() == ["timestamp,device_id,requested_power_w,accepted_power_w,soc_percent"]
+    assert path.read_text(encoding="utf-8").splitlines() == [
+        "timestamp,device_id,requested_power_w,accepted_power_w,soc_percent",
+    ]
 
 
 class _RecordingBattery:

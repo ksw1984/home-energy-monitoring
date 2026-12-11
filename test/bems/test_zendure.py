@@ -95,7 +95,13 @@ def test_configure_device_limits_writes_effective_discharge_limit():
         def __init__(self):
             super().__init__("192.168.178.190", serial_number="HEE3NDP5P200169")
 
-        async def ensure_inverse_max_power(self, power_w: int, *, attempts: int = 8, retry_interval_s: float = 0.5) -> None:
+        async def ensure_inverse_max_power(
+            self,
+            power_w: int,
+            *,
+            attempts: int = 8,
+            retry_interval_s: float = 0.5,
+        ) -> None:
             seen.append((power_w, attempts, retry_interval_s))
 
     client = FakeClient()

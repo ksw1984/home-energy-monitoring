@@ -155,7 +155,15 @@ def test_live_service_processes_new_meter_rows_once_and_persists_observed_state(
 
 def test_state_measurements_use_sample_timezone_offset():
     """Keep adapter UTC readings in the sample's CET representation."""
-    sample_time = datetime(2026, 11, 25, 7, 13, 57, tzinfo=timezone(timedelta(hours=1)))
+    sample_time = datetime(
+        2026,
+        11,
+        25,
+        7,
+        13,
+        57,
+        tzinfo=timezone(timedelta(hours=1)),
+    )
     state = BatteryState(
         timestamp=datetime(2026, 11, 25, 6, 13, 57, tzinfo=UTC),
         soc_percent=42.0,
@@ -333,7 +341,13 @@ def test_live_service_blocks_unapproved_firmware_and_records_compatibility():
     output_database = MemoryDatabase()
     battery = RecordingBattery()
     settings = live_config()
-    device = replace(settings.devices[0], attributes={"expected_model": "A17E2", "supported_firmware_versions": ["1.0.1"]})
+    device = replace(
+        settings.devices[0],
+        attributes={
+            "expected_model": "A17E2",
+            "supported_firmware_versions": ["1.0.1"],
+        },
+    )
     service = LiveControlService(
         config=replace(settings, devices=[device]),
         input_database=MemoryDatabase(input_measurements(timestamp)),
