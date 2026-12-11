@@ -260,9 +260,11 @@ def test_provider_uses_stored_nights_ignores_future_and_caches_result():
             baseline_estimation=replace(
                 config_obj.bems.night.baseline_estimation,
                 enabled=True,
+                start_at=datetime(2026, 11, 1, 0, 0, tzinfo=ZoneInfo("Europe/Berlin")),
                 measurement="test_night_household",
                 safety_factor=1.0,
                 min_nights=2,
+                household_meter_includes_battery=False,
             ),
         ),
     )
@@ -349,3 +351,128 @@ def test_baseline_estimation_config_defaults_are_safe():
     assert estimation.measurement == "bems_night_household"
     assert estimation.safety_factor == 1.15
     assert estimation.selection["Wed"] == ("Wed", "Thu", "Fri", "Mon", "Tue")
+
+
+def test_aggregate_household_energy_marks_near_zero_post_addback_invalid():
+    # Meter shows 200 W but battery charges 200 W -> real household 0 W: implausible.
+    night = aggregate_household_energy(
+        night_date=date(2026, 11, 18),
+        window_start=datetime(2026, 11, 18, 18, 0, tzinfo=UTC),
+        window_end=datetime(2026, 11, 19, 6, 0, tzinfo=UTC),
+        household_points=[(datetime(2026, 11, 18, 18, 0, tzinfo=UTC) + timedelta(minutes=10 * index), 200.0) for index in range(73)],
+        battery_points=[[(datetime(2026, 11, 18, 18, 0, tzinfo=UTC) + timedelta(minutes=10 * index), 200.0) for index in range(73)]],
+        household_meter_includes_battery=True,
+        max_gap_s=900.0,
+        min_valid_ratio=0.9,
+        min_avg_power_w=50.0,
+    )
+
+    assert night.valid is False
+    assert night.avg_power_w == 0.0
+    assert night.energy_wh == 0.0
+
+
+def test_select_baseline_ignores_unadjusted_nights_when_battery_adjustment_required():
+    target = date(2026, 11, 18)
+    nights = {
+        date(2026, 11, 11): night_record(date(2026, 11, 11), 200, 10),  # Wed, unadjusted
+        date(2026, 11, 4): NightHouseholdEnergy(
+            night_date=date(2026, 11, 4),
+            window_start=datetime(2026, 11, 4, 18, 0, tzinfo=UTC),
+            window_end=datetime(2026, 11, 5, 4, 0, tzinfo=UTC),
+            energy_wh=3000.0,
+            duration_h=10.0,
+            avg_power_w=300.0,
+            samples=60,
+            valid=True,
+            battery_adjusted=True,
+        ),
+        date(2026, 11, 17): NightHouseholdEnergy(
+            night_date=date(2026, 11, 17),
+            window_start=datetime(2026, 11, 17, 18, 0, tzinfo=UTC),
+            window_end=datetime(2026, 11, 18, 4, 0, tzinfo=UTC),
+            energy_wh=3000.0,
+            duration_h=10.0,
+            avg_power_w=300.0,
+            samples=60,
+            valid=True,
+            battery_adjusted=True,
+        ),
+    }
+
+    result = select_baseline_power_w(
+        target_night_date=target,
+        nights=nights,
+        weekdays=("Wed", "Tue"),
+        max_age_days=28,
+        min_nights=2,
+        safety_factor=1.0,
+        min_power_w=100,
+        max_power_w=2000,
+        require_battery_adjusted=True,
+    )
+
+    assert result == pytest.approx(300.0)
+
+
+def test_provider_record_only_stores_but_does_not_use_measured_baseline():
+    assert config_obj.bems is not None
+    evening = date(2026, 11, 18)
+    config = replace(
+        config_obj.bems,
+        night=replace(
+            config_obj.bems.night,
+            baseline_estimation=replace(
+                config_obj.bems.night.baseline_estimation,
+                record=True,
+                enabled=False,
+                start_at=datetime(2026, 11, 16, 15, 0, tzinfo=ZoneInfo("Europe/Berlin")),
+                household_meter_includes_battery=False,
+                measurement="test_night_household",
+            ),
+        ),
+    )
+    window = night_window_for_evening(
+        evening,
+        latitude=config.night.latitude,
+        longitude=config.night.longitude,
+        timezone=config.night.timezone,
+        dusk_margin_minutes=config.night.dusk_margin_minutes,
+        dawn_margin_minutes=config.night.dawn_margin_minutes,
+    )
+    household = config.inputs.household
+    # Cover the full night window (>=90% coverage) with 2-minute samples (<= max_gap_s).
+    sample_count = int((window.end - window.start).total_seconds() // 120) + 1
+    database = MemoryDatabase(
+        [Measurement(window.start + timedelta(minutes=2 * index), household.source, household.metric, 300.0, "W") for index in range(sample_count)]
+    )
+    provider = NightBaselineProvider(config, database)
+
+    night = asyncio.run(provider.recalculate_night(evening))
+    asyncio.run(provider.store_night(night))
+
+    assert night.valid is True
+    assert asyncio.run(provider.power_for(window.start + timedelta(hours=1))) is None
+    assert database.queries > 0
+    assert database.writes
+
+
+def test_provider_rejects_pre_start_night():
+    assert config_obj.bems is not None
+    config = replace(
+        config_obj.bems,
+        night=replace(
+            config_obj.bems.night,
+            baseline_estimation=replace(
+                config_obj.bems.night.baseline_estimation,
+                record=True,
+                enabled=False,
+                start_at=datetime(2026, 11, 16, 15, 0, tzinfo=ZoneInfo("Europe/Berlin")),
+                household_meter_includes_battery=False,
+            ),
+        ),
+    )
+    provider = NightBaselineProvider(config, MemoryDatabase())
+
+    with pytest.raises(ValueError, match="before baseline start_at"):
+        asyncio.run(provider.recalculate_night(date(2026, 11, 15)))

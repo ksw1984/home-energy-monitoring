@@ -393,7 +393,10 @@ bems:
     dusk_margin_minutes: 30
     dawn_margin_minutes: 50          # Reserve ends 50 minutes after sunrise
     baseline_estimation:
-      enabled: false                  # true: use measured night baseline instead of the fixed value
+      record: true                   # true: aggregate/store completed night records
+      enabled: false                 # true: use measured night baseline for reserve instead of fixed value
+      start_at: "2026-11-16 15:00"   # Local night.timezone; record/recompute/select only from this point on
+      min_household_power_w: 50      # Sanity: post-addback avg below this marks night invalid
       measurement: bems_night_household  # Measurement source for night records in the history database
       safety_factor: 1.15            # Buffer multiplier applied to the measured baseline
       max_age_days: 28               # Maximum age of comparison nights in days

@@ -148,6 +148,7 @@ def aggregate_household_energy(  # noqa: PLR0913 - each meter and validity input
     max_gap_s: float,
     min_valid_ratio: float,
     battery_tolerance_s: float = 120.0,
+    min_avg_power_w: float = 0.0,
 ) -> NightHouseholdEnergy:
     """Integrate gross household power over one night window.
 
@@ -164,6 +165,8 @@ def aggregate_household_energy(  # noqa: PLR0913 - each meter and validity input
         min_valid_ratio: Minimum integrated time divided by window duration.
         battery_tolerance_s: Maximum age of a battery reading aligned to a
             household sample.
+        min_avg_power_w: Minimum plausible post-addback average power. Lower
+            values mark the night invalid (guards wrong source/sign/missing data).
 
     Returns:
         A night record. Invalid nights have zero energy and average power.
@@ -203,13 +206,17 @@ def aggregate_household_energy(  # noqa: PLR0913 - each meter and validity input
     if not valid:
         return _invalid_night(night_date, window_start, window_end, duration_h)
 
+    avg_power_w = energy_wh / duration_h
+    if avg_power_w < min_avg_power_w:
+        return _invalid_night(night_date, window_start, window_end, duration_h)
+
     return NightHouseholdEnergy(
         night_date=night_date,
         window_start=window_start,
         window_end=window_end,
         energy_wh=energy_wh,
         duration_h=duration_h,
-        avg_power_w=energy_wh / duration_h,
+        avg_power_w=avg_power_w,
         samples=len(gross_points),
         valid=True,
         battery_adjusted=adjusted,
@@ -255,15 +262,19 @@ def previous_night_dates(
     return candidates
 
 
-def select_nights(
+def select_nights(  # noqa: PLR0913 - selection filters are independent policy settings.
     *,
     target_night_date: date,
     nights: dict[date, NightHouseholdEnergy],
     weekdays: list[str] | tuple[str, ...],
     max_age_days: int,
+    require_battery_adjusted: bool | None = None,
+    min_night_date: date | None = None,
 ) -> list[NightHouseholdEnergy]:
     """Return the newest valid occurrence of each configured weekday."""
     oldest = target_night_date - timedelta(days=max_age_days)
+    if min_night_date is not None and min_night_date > oldest:
+        oldest = min_night_date
     selected: list[NightHouseholdEnergy] = []
     seen: set[date] = set()
 
@@ -274,7 +285,12 @@ def select_nights(
         candidate = target_night_date - timedelta(days=offset or 7)
         while candidate >= oldest:
             night = nights.get(candidate)
-            if night is not None and night.valid and candidate not in seen:
+            if (
+                night is not None
+                and night.valid
+                and candidate not in seen
+                and (require_battery_adjusted is None or night.battery_adjusted == require_battery_adjusted)
+            ):
                 selected.append(night)
                 seen.add(candidate)
                 break
@@ -292,6 +308,8 @@ def select_baseline_power_w(  # noqa: PLR0913 - selection, validity and safety i
     safety_factor: float,
     min_power_w: float,
     max_power_w: float,
+    require_battery_adjusted: bool | None = None,
+    min_night_date: date | None = None,
 ) -> float | None:
     """Select the latest valid occurrence per weekday and return gross power.
 
@@ -305,6 +323,8 @@ def select_baseline_power_w(  # noqa: PLR0913 - selection, validity and safety i
         nights=nights,
         weekdays=weekdays,
         max_age_days=max_age_days,
+        require_battery_adjusted=require_battery_adjusted,
+        min_night_date=min_night_date,
     )
     if len(selected) < min_nights:
         return None
