@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## 0.13.0 - 2026-12-10
+
+### Added
+
+- Add configurable live BEMS min-SOC recovery: when SOC falls below `min_soc - min_soc_recovery_threshold_percent`, charge at a bounded fixed power until min SOC plus a small half-percent hold is reached. Recovery is interrupted by PV/normal charging and restarts only after a configurable PV-quiet window.
+
 ## 0.12.1 - 2026-11-27
 
 ### Fixed

@@ -852,3 +852,203 @@ def test_live_service_update_config_reapplies_device_limit():
     asyncio.run(service.update_config(replace(settings, devices=[updated_device])))
 
     assert battery.configured_discharge_limit_w == 1200
+
+
+def no_solar_measurements(timestamp: datetime) -> list[Measurement]:
+    """Create a fresh no-solar/no-load sample using configured source names."""
+    bems = config_obj.bems
+    assert bems is not None
+    return [
+        Measurement(timestamp, bems.inputs.grid.source, bems.inputs.grid.metric, 0, "W"),
+        Measurement(timestamp, bems.inputs.household.source, bems.inputs.household.metric, 0, "W"),
+        Measurement(timestamp, bems.inputs.pv.source, bems.inputs.pv.metric, 0, "W"),
+    ]
+
+
+class SocBattery(RecordingBattery):
+    """Recording battery with configurable SOC for recovery tests."""
+
+    def __init__(self, *, soc_percent: float, capacity_wh: float = 1000.0) -> None:
+        super().__init__()
+        self.soc_percent = soc_percent
+        self.capacity_wh = capacity_wh
+
+    async def get_state(self) -> BatteryState:
+        if self.fail_reads:
+            raise ConnectionError("mock read failed")
+        return BatteryState(
+            self.timestamp,
+            self.soc_percent,
+            self.capacity_wh * self.soc_percent / 100.0,
+            max(0, self.power_w),
+            max(0, -self.power_w),
+        )
+
+
+def recovery_config(**control_overrides):
+    """Live config with deterministic min-SOC recovery defaults for tests."""
+    config = live_config()
+    profile = replace(
+        config.profiles[config.devices[0].profile],
+        min_soc_percent=11.0,
+        max_soc_percent=100.0,
+        capacity_wh=1000.0,
+        max_charge_power_w=1000.0,
+        max_discharge_power_w=1000.0,
+        charge_efficiency=1.0,
+        discharge_efficiency=1.0,
+    )
+    control_values = {
+        "max_output_power_w": 1000.0,
+        "min_soc_recovery_enabled": True,
+        "min_soc_recovery_threshold_percent": 2.0,
+        "min_soc_recovery_power_w": 600.0,
+        "min_soc_recovery_solar_quiet_s": 3600.0,
+        **control_overrides,
+    }
+    control = replace(config.control, **control_values)
+    device = replace(config.devices[0], max_output_power_w=1000.0)
+    return replace(config, profiles={**config.profiles, device.profile: profile}, devices=[device], control=control)
+
+
+def test_min_soc_recovery_charges_when_below_threshold():
+    timestamp = datetime(2026, 10, 18, 12, tzinfo=UTC)
+    input_database = MemoryDatabase(no_solar_measurements(timestamp))
+    battery = SocBattery(soc_percent=9.0)
+    service = LiveControlService(
+        config=recovery_config(),
+        input_database=input_database,
+        output_databases=[],
+        batteries={"test_live": battery},
+    )
+
+    assert asyncio.run(service.run_once(now=timestamp + timedelta(seconds=1))) == 1
+    assert [command.power_w for command in battery.targets] == [600.0]
+
+
+def no_solar_charging_measurements(timestamp: datetime, charge_w: float) -> list[Measurement]:
+    """No-solar/no-household sample consistent with an active battery charge from grid."""
+    bems = config_obj.bems
+    assert bems is not None
+    return [
+        Measurement(timestamp, bems.inputs.grid.source, bems.inputs.grid.metric, charge_w, "W"),
+        Measurement(timestamp, bems.inputs.household.source, bems.inputs.household.metric, 0, "W"),
+        Measurement(timestamp, bems.inputs.pv.source, bems.inputs.pv.metric, 0, "W"),
+    ]
+
+
+def test_min_soc_recovery_does_not_trigger_above_threshold():
+    timestamp = datetime(2026, 10, 18, 12, tzinfo=UTC)
+    input_database = MemoryDatabase(no_solar_measurements(timestamp))
+    battery = SocBattery(soc_percent=10.0)
+    service = LiveControlService(
+        config=recovery_config(),
+        input_database=input_database,
+        output_databases=[],
+        batteries={"test_live": battery},
+    )
+
+    assert asyncio.run(service.run_once(now=timestamp + timedelta(seconds=1))) == 1
+    assert all(command.power_w != 600.0 for command in battery.targets)
+
+
+def test_min_soc_recovery_stops_after_half_percent_hold():
+    t0 = datetime(2026, 10, 18, 12, tzinfo=UTC)
+    input_database = MemoryDatabase(no_solar_measurements(t0))
+    battery = SocBattery(soc_percent=9.0)
+    service = LiveControlService(
+        config=recovery_config(),
+        input_database=input_database,
+        output_databases=[],
+        batteries={"test_live": battery},
+    )
+
+    assert asyncio.run(service.run_once(now=t0 + timedelta(seconds=1))) == 1
+    assert battery.targets[-1].power_w == 600.0
+
+    # Reached min SOC: keep charging through the half-percent hold window.
+    t1 = t0 + timedelta(seconds=10)
+    battery.soc_percent = 11.0
+    input_database.measurements.extend(no_solar_charging_measurements(t1, 600.0))
+    assert asyncio.run(service.run_once(now=t1 + timedelta(seconds=1))) == 1
+    assert battery.targets[-1].power_w == 600.0
+    assert service._min_soc_recovery_active["test_live"] is True
+
+    t2 = t0 + timedelta(seconds=20)
+    input_database.measurements.extend(no_solar_charging_measurements(t2, 600.0))
+    assert asyncio.run(service.run_once(now=t2 + timedelta(seconds=1))) == 1
+    assert battery.targets[-1].power_w == 600.0
+
+    # 1000Wh * 0.5% / (600W * 1.0) = 30s hold after reaching min SOC at t1.
+    t3 = t0 + timedelta(seconds=41)
+    input_database.measurements.extend(no_solar_charging_measurements(t3, 600.0))
+    assert asyncio.run(service.run_once(now=t3 + timedelta(seconds=1))) == 1
+    assert battery.targets[-1].power_w == 0.0
+    assert service._min_soc_recovery_active["test_live"] is False
+
+
+def test_min_soc_recovery_interrupted_by_solar_and_waits_one_hour():
+    t0 = datetime(2026, 10, 18, 12, tzinfo=UTC)
+    input_database = MemoryDatabase(no_solar_measurements(t0))
+    battery = SocBattery(soc_percent=9.0)
+    service = LiveControlService(
+        config=recovery_config(),
+        input_database=input_database,
+        output_databases=[],
+        batteries={"test_live": battery},
+    )
+
+    assert asyncio.run(service.run_once(now=t0 + timedelta(seconds=1))) == 1
+    assert battery.targets[-1].power_w == 600.0
+
+    # Solar appears -> recovery must stop immediately (normal solar/control path takes over).
+    t1 = t0 + timedelta(seconds=10)
+    input_database.measurements.extend(input_measurements(t1))  # includes pv=200W
+    assert asyncio.run(service.run_once(now=t1 + timedelta(seconds=1))) == 1
+    assert battery.targets[-1].power_w != 600.0
+    assert service._min_soc_recovery_active["test_live"] is False
+
+    # No solar, but less than 1h since last solar sample -> no forced recovery restart.
+    t2 = t1 + timedelta(minutes=30)
+    battery.power_w = 0.0
+    input_database.measurements.extend(no_solar_measurements(t2))
+    assert asyncio.run(service.run_once(now=t2 + timedelta(seconds=1))) == 1
+    assert battery.targets[-1].power_w == 0.0
+
+    # After 1h without solar, recovery may start again.
+    t3 = t1 + timedelta(hours=1, seconds=1)
+    input_database.measurements.extend(no_solar_measurements(t3))
+    assert asyncio.run(service.run_once(now=t3 + timedelta(seconds=1))) == 1
+    assert battery.targets[-1].power_w == 600.0
+
+
+def test_min_soc_recovery_disabled_does_not_charge():
+    timestamp = datetime(2026, 10, 18, 12, tzinfo=UTC)
+    input_database = MemoryDatabase(no_solar_measurements(timestamp))
+    battery = SocBattery(soc_percent=9.0)
+    service = LiveControlService(
+        config=recovery_config(min_soc_recovery_enabled=False),
+        input_database=input_database,
+        output_databases=[],
+        batteries={"test_live": battery},
+    )
+
+    assert asyncio.run(service.run_once(now=timestamp + timedelta(seconds=1))) == 1
+    assert all(command.power_w != 600.0 for command in battery.targets)
+
+
+def test_min_soc_recovery_respects_global_and_device_power_limits():
+    timestamp = datetime(2026, 10, 18, 12, tzinfo=UTC)
+    input_database = MemoryDatabase(no_solar_measurements(timestamp))
+    battery = SocBattery(soc_percent=9.0)
+    config = recovery_config(min_soc_recovery_power_w=1200.0, max_output_power_w=500.0)
+    config = replace(config, devices=[replace(config.devices[0], max_output_power_w=400.0)])
+    service = LiveControlService(
+        config=config,
+        input_database=input_database,
+        output_databases=[],
+        batteries={"test_live": battery},
+    )
+
+    assert asyncio.run(service.run_once(now=timestamp + timedelta(seconds=1))) == 1
+    assert [command.power_w for command in battery.targets] == [400.0]
