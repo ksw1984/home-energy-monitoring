@@ -83,62 +83,9 @@ jobs:
           fi
 
           #
-          # Find the latest released version on main.
+          # (Removed: version must be greater than latest release.
+          #  Allow downgrades/backports as long as tag does not exist yet.)
           #
-
-          LATEST_TAG="$(
-            git tag \
-              --merged origin/main \
-              --sort=-v:refname |
-            grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' |
-            head -n 1 || true
-          )"
-
-          echo "Latest release on main: ${LATEST_TAG:-none}"
-
-          #
-          # Validate version format and ensure it increased.
-          #
-
-          if [ -n "${LATEST_TAG}" ]; then
-            LATEST_VERSION="${LATEST_TAG#v}"
-
-            VERSION="${VERSION}" \
-            LATEST_VERSION="${LATEST_VERSION}" \
-            python - <<'PY'
-          import os
-          import re
-          import sys
-
-          version = os.environ["VERSION"]
-          latest = os.environ["LATEST_VERSION"]
-
-          def parse(value: str) -> tuple[int, int, int]:
-              if not re.fullmatch(r"\d+\.\d+\.\d+", value):
-                  print(
-                      f"ERROR: Unsupported version format: {value}",
-                      file=sys.stderr,
-                  )
-                  sys.exit(1)
-
-              return tuple(map(int, value.split(".")))
-
-          current = parse(version)
-          previous = parse(latest)
-
-          if current <= previous:
-              print(
-                  f"ERROR: Version {version} must be greater "
-                  f"than latest release {latest}",
-                  file=sys.stderr,
-              )
-              sys.exit(1)
-
-          print(
-              f"Version {version} is greater than latest release {latest}"
-          )
-          PY
-          fi
 
           #
           # Validate CHANGELOG.
