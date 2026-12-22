@@ -11,7 +11,9 @@ No Zendure cloud connection is used.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import math
+import time
 from datetime import datetime, UTC
 from typing import Any
 
@@ -154,8 +156,12 @@ class ZendureZenSdkClient:
             json=payload,
         )
 
-    async def set_charge_power(self, power_w: int) -> dict[str, Any]:
-        """Set AC charging power limit in watts."""
+    async def set_charge_power(self, power_w: int, *, smart_mode: int = 1) -> dict[str, Any]:
+        """Set AC charging power limit in watts.
+
+        smart_mode=1 (default) writes to RAM (no flash wear, real-time PD).
+        smart_mode=0 commits to flash (use when off-grid port is active).
+        """
         if power_w < 0:
             raise ValueError("Charge power must be >= 0")
 
@@ -164,10 +170,11 @@ class ZendureZenSdkClient:
                 "acMode": 1,
                 "outputLimit": 0,
                 "inputLimit": power_w,
+                "smartMode": smart_mode,
             }
         )
 
-    async def set_discharge_power(self, power_w: int) -> dict[str, Any]:
+    async def set_discharge_power(self, power_w: int, *, smart_mode: int = 1) -> dict[str, Any]:
         """Set AC output/discharge power limit in watts."""
         if power_w < 0:
             raise ValueError("Discharge power must be >= 0")
@@ -177,15 +184,17 @@ class ZendureZenSdkClient:
                 "acMode": 2,
                 "inputLimit": 0,
                 "outputLimit": power_w,
+                "smartMode": smart_mode,
             }
         )
 
-    async def stop_power(self) -> dict[str, Any]:
+    async def stop_power(self, *, smart_mode: int = 1) -> dict[str, Any]:
         """Set both AC power limits to zero."""
         return await self.write_properties(
             {
                 "inputLimit": 0,
                 "outputLimit": 0,
+                "smartMode": smart_mode,
             }
         )
 
@@ -206,7 +215,7 @@ class ZendureZenSdkClient:
         if attempts < 1:
             raise ValueError("At least one readback attempt is required")
 
-        await self.write_properties({INVERSE_MAX_POWER_PROPERTY: power_w})
+        await self.write_properties({INVERSE_MAX_POWER_PROPERTY: power_w, "smartMode": 0})
         for attempt in range(attempts):
             properties = await self.get_properties()
             reported = _finite_number(properties, INVERSE_MAX_POWER_PROPERTY)
@@ -242,11 +251,14 @@ class ZendureBatteryAdapter:
         self.max_charge_power_w = max_charge_power_w
         self.max_discharge_power_w = max_discharge_power_w
         self.allow_control = allow_control
+        self._idle_since: float | None = None
+        self._offgrid_port_on: bool = False
 
     async def get_state(self) -> BatteryState:
         """Read average SOC and measured AC charge/discharge power."""
         report = await self.client.get_report()
         properties = self.client._properties(report)
+        self._offgrid_port_on = properties.get("gridOffMode") in (0, 1)
         pack_data = report.get("packData", [])
         pack_soc = None
         if isinstance(pack_data, list):
@@ -269,6 +281,18 @@ class ZendureBatteryAdapter:
         )
         if charge_power < 0 or discharge_power < 0:
             raise ZendureApiError("Zendure reported negative charge or discharge power")
+
+        # Deep standby: after 15 min idle, send full standby (smartMode=0).
+        if self.allow_control and self._idle_since is not None and time.monotonic() - self._idle_since >= 15 * 60:
+            with contextlib.suppress(Exception):
+                await self.client.write_properties(
+                    {
+                        "smartMode": 0,
+                        "outputLimit": 0,
+                        "inputLimit": 0,
+                    }
+                )
+            self._idle_since = None
 
         return BatteryState(
             timestamp=datetime.now(UTC),
@@ -326,11 +350,18 @@ class ZendureBatteryAdapter:
 
         power_w = min(self.max_charge_power_w, max(-self.max_discharge_power_w, command.power_w))
         if power_w > 0:
-            await self.client.set_charge_power(round(power_w))
+            smart_mode = 0 if self._offgrid_port_on else 1
+            await self.client.set_charge_power(round(power_w), smart_mode=smart_mode)
         elif power_w < 0:
-            await self.client.set_discharge_power(round(abs(power_w)))
+            await self.client.set_discharge_power(round(abs(power_w)), smart_mode=1)
         else:
-            await self.client.stop_power()
+            await self.client.stop_power(smart_mode=1)
+
+        if power_w == 0:
+            if self._idle_since is None:
+                self._idle_since = time.monotonic()
+        else:
+            self._idle_since = None
 
     @staticmethod
     def _number(properties: dict[str, Any], key: str, *, default: float | None = None) -> float:
