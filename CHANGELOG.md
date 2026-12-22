@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## 0.13.1 - 2026-12-22
+
+### Changed
+
+- Zendure: power setpoints now carry `smartMode=1` (RAM, no flash wear); charge with active off-grid port uses `smartMode=0` to avoid bypass. Full standby (smartMode=0, both limits 0) after 15 min idle. Config writes persist via `smartMode=0`.
+
 ## 0.13.0 - 2026-12-10
 
 ### Added

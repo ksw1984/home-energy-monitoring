@@ -157,7 +157,11 @@ class ZendureZenSdkClient:
         )
 
     async def set_charge_power(self, power_w: int, *, smart_mode: int = 1) -> dict[str, Any]:
-        """Set AC charging power limit in watts."""
+        """Set AC charging power limit in watts.
+
+        smart_mode=1 (default) writes to RAM (no flash wear, real-time PD).
+        smart_mode=0 commits to flash (use when off-grid port is active).
+        """
         if power_w < 0:
             raise ValueError("Charge power must be >= 0")
 
